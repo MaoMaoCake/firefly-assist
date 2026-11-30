@@ -1,5 +1,6 @@
 <script lang="ts">
  import { onMount } from 'svelte';
+ import { scheduleQueueSync, QUEUE_UPDATED } from './background-sync';
  import InstallApp from './InstallApp.svelte';
  import { getThemeSettings, updateTheme, type ThemeMode, type ThemeAccent } from './theme';
  import { get, set, queue, save, api, accounts, create, createReimbursement, sync, link, cardAccounts, linkedAccountsNotes, reconcileCards, isReserveAccount, reserveBalance, type CardReport, type Account, type Config, type Operation, untransferred, markTransferred, cachedTransfers, saveTransfersCache, removeCachedTransfer, type ReserveTransfer } from './core';
@@ -90,8 +91,44 @@
   });
  }
  function selectTab(id: string) {tab=id;message=''; if(id==='transfers') void loadTransfers(); if(id==='reports') void loadReports();}
- async function synchronize() { await run(async()=>{ const stored = await get<Config>('config'); if(!stored?.token) throw new Error('Save your connection in Settings first.'); await sync(stored); operations=await queue(); message=operations.some(o=>!o.legs.every(l=>l.done)) ? 'Some purchases need attention. See the queue below.' : 'All purchases synced.'; }); }
- onMount(()=>{ void run(async()=>{config=await get<Config>('config') || config; all=await get<Account[]>('accounts') || []; operations=await queue(); if(config.token){await sync(config); operations=await queue();}else tab='settings';}); });
+ async function synchronize() { await run(async()=>{ const stored = await get<Config>('config'); if(!stored?.token) throw new Error('Save your connection in Settings first.'); await sync(stored); operations=await queue(); if(operations.some(o=>!o.legs.every(l=>l.done))) void scheduleQueueSync(); message=operations.some(o=>!o.legs.every(l=>l.done)) ? 'Some purchases need attention. See the queue below.' : 'All purchases synced.'; }); }
+ let reconnecting = false;
+ async function retryPending() {
+  if(reconnecting || busy || recording) return;
+  reconnecting=true;
+  try {
+   operations=await queue();
+   if(!operations.some(o=>!o.legs.every(l=>l.done))) return;
+   void scheduleQueueSync();
+   if(navigator.onLine && (await get<Config>('config'))?.token) await synchronize();
+  } catch(e) { message=String(e); }
+  finally { reconnecting=false; }
+ }
+ onMount(()=>{
+  const online=()=>{void retryPending();};
+  const visible=()=>{if(document.visibilityState==='visible') void retryPending();};
+  const updated=(event: MessageEvent)=>{if(event.data?.type===QUEUE_UPDATED) void queue().then(items=>{operations=items;}).catch(()=>{});};
+  window.addEventListener('online',online);
+  document.addEventListener('visibilitychange',visible);
+  navigator.serviceWorker?.addEventListener('message',updated);
+  void run(async()=>{
+   config=await get<Config>('config') || config;
+   all=await get<Account[]>('accounts') || [];
+   operations=await queue();
+   if(config.token){
+    if(operations.some(o=>!o.legs.every(l=>l.done))) {
+     void scheduleQueueSync();
+     if(navigator.onLine) await sync(config);
+    }
+    operations=await queue();
+   }else tab='settings';
+  });
+  return ()=>{
+   window.removeEventListener('online',online);
+   document.removeEventListener('visibilitychange',visible);
+   navigator.serviceWorker?.removeEventListener('message',updated);
+  };
+ });
  async function connect(){await run(async()=>{const url=new URL(config.url); if(url.protocol!=='https:' && !['localhost','127.0.0.1'].includes(url.hostname)) throw new Error('Use an HTTPS Firefly URL.'); if(url.username || url.password || url.search || url.hash) throw new Error('Use a plain Firefly base URL.'); const next={...config,url:url.href.replace(/\/$/, '')}; const old=await get<Config>('config'); if(old?.url && old.url!==next.url && (await queue()).some(o=>!o.legs.every(l=>l.done))) throw new Error('Sync pending purchases before changing instances.'); const fetched=await accounts(next); if(old?.url!==next.url){next.cash='';} await set('config',next); await set('accounts',fetched); config=next;all=fetched;message='Connected. Accounts refreshed.';});}
  async function preferences(){await run(async()=>{const stored=await get<Config>('config'); if(!stored || stored.url!==config.url || stored.token!==config.token) throw new Error('Connect before saving account preferences.'); if(!assets.some(a=>a.id===config.cash)) throw new Error('Choose a primary cash account.'); await set('config',{...config}); message='Preferences saved on this device.';});}
  async function saveLink(){await run(async()=>{
@@ -107,7 +144,7 @@
   await api(stored,`/accounts/${linkingCard}`,'PUT',{notes:linkedAccountsNotes(fresh.data.attributes.notes || '',reserve,selectedReserves)});
   all=await accounts(stored); await set('accounts',all);message='Card savings accounts saved in Firefly.';
  });}
- async function record(){if(recording)return; recording=true; try{const stored=await get<Config>('config'); if(!stored) throw new Error('Configure Firefly first.'); if(tab==='credit'&&!card) throw new Error('Choose a credit card.'); const op=tab==='reimburse' ? createReimbursement(stored,all,name,amount) : create(stored,all,name,amount,tab==='credit'?card:''); await save(op); operations=await queue(); name='';amount='';message='Saved on this device.'; if(navigator.onLine) await synchronize();}catch(e){message=String(e);}finally{recording=false;} }
+ async function record(){if(recording)return; recording=true; try{const stored=await get<Config>('config'); if(!stored) throw new Error('Configure Firefly first.'); if(tab==='credit'&&!card) throw new Error('Choose a credit card.'); const op=tab==='reimburse' ? createReimbursement(stored,all,name,amount) : create(stored,all,name,amount,tab==='credit'?card:''); await save(op); void scheduleQueueSync(); operations=await queue(); name='';amount='';message='Saved on this device.'; if(navigator.onLine) await synchronize();}catch(e){message=String(e);}finally{recording=false;} }
 </script>
 
 <svelte:head><meta name="description" content="A simple offline companion for Firefly III"/></svelte:head>

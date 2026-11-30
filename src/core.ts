@@ -103,9 +103,25 @@ export async function syncOperation(c: Config, op: Operation, persist = save, re
  leg.done=true; leg.uncertain=false; await persist(op);
  }
 }
-export async function sync(c: Config) {
+export async function sync(c: Config, background = false) {
  if (!navigator.locks) throw new Error('This browser does not support safe queue locking. Use a current browser.');
- await navigator.locks.request('firefly-assist-sync', async()=>{ for(const op of await queue()) { if(op.legs.every(l=>l.done)) continue; try{await syncOperation(c,op); op.error=undefined;}catch(e){op.error=String(e);} await save(op); } });
+ await navigator.locks.request('firefly-assist-sync', async()=>{
+  const stored = await get<Config>('config');
+  if (!stored || stored.url !== c.url || stored.token !== c.token) return;
+  let retry = false;
+  for(const op of await queue()) {
+   if(op.legs.every(l=>l.done)) continue;
+   try{await syncOperation(c,op); op.error=undefined;}
+   catch(e){
+    op.error=String(e);
+    // Network, timeout, rate limit and server failures should reschedule the worker.
+    // Ambiguous POSTs remain protected by syncOperation's external-ID lookup.
+    if (e instanceof TypeError || (e instanceof Error && (['TimeoutError','AbortError','NetworkError'].includes(e.name) || /^Firefly (408|429|5\d\d):/.test(e.message) || op.legs.some(l=>l.uncertain)))) retry=true;
+   }
+   await save(op);
+  }
+  if(background && retry) throw new Error('Queue requires another sync attempt.');
+ });
 }
 
 export type ReserveTransfer = { groupId: string; journalId: string; description: string; amount: string; currency: string; date: string; source: string; destination: string; legacy: boolean };
