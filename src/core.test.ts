@@ -137,7 +137,7 @@ test('reimbursement lost acknowledgement can be reconciled by external ID', asyn
  assert.equal(op.legs[0].done, true);
 });
 
-import { deriveInstallments, createCardRepayment, installmentAmounts, minorUnits, loadInstallments } from './core';
+import { deriveInstallments, createCardRepayment, installmentAmounts, minorUnits, loadInstallments, selectedInstallmentTotal } from './core';
 test('installment purchase reserves the full amount and puts schedule on purchase only',()=>{
  const op=create(c,all,'Phone','100.01','3',3);
  assert.equal(op.legs[0].payload.amount,'100.01');
@@ -155,7 +155,7 @@ test('repayment selection advances once, deletion reverses, and completed plans 
  const first=create(c,all,'Phone','100','3',2), second=create(c,all,'Laptop','200','3',4);
  const purchases=[first.legs[0].payload,second.legs[0].payload] as any[];
  const plans=deriveInstallments(purchases);
- assert.throws(()=>createCardRepayment(c,all,'3','4','49',plans,[first.id]),/less than/);
+ assert.equal(selectedInstallmentTotal(plans,[first.id]),5000);
  const repay=createCardRepayment(c,all,'3','4','50',plans,[first.id]);
  const t=repay.legs[0].payload as any;
  assert.equal(t.type,'withdrawal');assert.equal(t.source_id,'4');assert.equal(t.destination_id,'3');
@@ -182,4 +182,23 @@ test('installments accept Firefly API padded decimal strings without losing prec
  assert.equal(plans[0].paid,0);
  assert.equal(deriveInstallments([{...purchase,amount:'100.000000000000'}])[0].total,10000);
  assert.equal(deriveInstallments([{...purchase,amount:'100.011000000000'}]).length,0);
+});
+
+test('10-month purchases repay one tenth of principal and respect the actual statement amount',()=>{
+ const op=create(c,all,'Phone','30000','3',10);
+ const second=create(c,all,'Laptop','12000','3',6);
+ const purchases=[op.legs[0].payload,second.legs[0].payload] as any[];
+ const plans=deriveInstallments(purchases);
+ assert.equal(selectedInstallmentTotal(plans,[op.id]),300000);
+ assert.equal(selectedInstallmentTotal(plans,[op.id,second.id]),500000);
+ const repayment=createCardRepayment(c,all,'3','4','3000',plans,[op.id]);
+ assert.equal(repayment.legs[0].payload.amount,'3000');
+ const next=deriveInstallments([...purchases,repayment.legs[0].payload as any]);
+ assert.equal(next.find(p=>p.id===op.id)?.paid,1);
+ assert.equal(next.find(p=>p.id===op.id)?.remaining,2700000);
+ assert.equal(next.find(p=>p.id===second.id)?.paid,0);
+ const credited=createCardRepayment(c,all,'3','4','2999.99',plans,[op.id]);
+ assert.equal(credited.legs[0].payload.amount,'2999.99');
+ assert.throws(()=>createCardRepayment(c,all,'3','4','0',plans,[op.id]));
+ assert.throws(()=>createCardRepayment(c,all,'3','4','3000',plans,['unknown']));
 });

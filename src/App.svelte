@@ -3,12 +3,19 @@
  import { scheduleQueueSync, QUEUE_UPDATED } from './background-sync';
  import InstallApp from './InstallApp.svelte';
  import { getThemeSettings, updateTheme, type ThemeMode, type ThemeAccent } from './theme';
- import { get, set, queue, save, api, accounts, create, createReimbursement, sync, link, cardAccounts, linkedAccountsNotes, reconcileCards, isReserveAccount, reserveBalance, type CardReport, type Account, type Config, type Operation, untransferred, markTransferred, cachedTransfers, saveTransfersCache, removeCachedTransfer, type ReserveTransfer, type Installment, loadInstallments, createCardRepayment } from './core';
+ import { get, set, queue, save, api, accounts, create, createReimbursement, sync, link, cardAccounts, linkedAccountsNotes, reconcileCards, isReserveAccount, reserveBalance, type CardReport, type Account, type Config, type Operation, untransferred, markTransferred, cachedTransfers, saveTransfersCache, removeCachedTransfer, type ReserveTransfer, type Installment, loadInstallments, createCardRepayment, selectedInstallmentTotal, minorUnits } from './core';
  let tab = 'cash', name = '', amount = '', card = '', linkingCard = '', reserve = '', selectedReserves: string[] = [], message = '', busy = false, recording = false;
  let installmentEnabled=false, installmentCount=10;
  let installments:Installment[]=[], installmentsLoaded=false;
  let repayCard='', repaySource='', repayAmount='', repaySelected:string[]=[], repaySnapshot:Installment[]=[], repaySaving=false, repayError='';
  let repayDialog:HTMLDialogElement;
+ $: repaymentCurrency=all.find(a=>a.id===repayCard)?.attributes.currency_code??'';
+ $: repaymentPrecision=all.find(a=>a.id===repayCard)?.attributes.currency_decimal_places??2;
+ $: selectedPaymentTotal=selectedInstallmentTotal(repaySnapshot,repaySelected);
+ $: paymentBelowSelected=belowSelected(repayAmount,repaymentPrecision,selectedPaymentTotal);
+ function belowSelected(amount:string,precision:number,expected:number){
+  try{return minorUnits(amount,precision)>0&&minorUnits(amount,precision)<expected;}catch{return false;}
+ }
  $: repaymentPending=operations.some(o=>!o.legs.every(l=>l.done)&&o.legs.some(l=>String(l.payload.external_id).endsWith(':card-repayment')));
  let transfers: ReserveTransfer[] = [], transfersLoaded = false, transfersRefreshing = false, transferCacheTime = 0;
  let appearance = getThemeSettings();
@@ -311,9 +318,12 @@
  {#if repaySnapshot.length}<fieldset class="account-picker"><legend>Included installments</legend>
  {#each repaySnapshot as plan (plan.id)}
  <label class="account-option"><input type="checkbox" bind:group={repaySelected} value={plan.id}/><span>{plan.name} · {planMoney(plan,plan.next)}<br/><span class="hint">{plan.paid}/{plan.count} → {plan.paid+(repaySelected.includes(plan.id)?1:0)}/{plan.count}</span></span></label>
- {/each}</fieldset>{/if}
+ {/each}</fieldset>
+ <p>Selected installments this statement: <strong>{currency(selectedPaymentTotal/10**repaymentPrecision,repaymentCurrency)}</strong></p>
+ {#if paymentBelowSelected}<p class="hint" role="status">Your statement amount is lower than the selected monthly installments. Uncheck any items not billed, or record the actual amount if your bank statement includes credits or rounding differences.</p>{/if}
+ {/if}
  {#if repayError}<p class="error" role="alert">{repayError}</p>{/if}
- <button class="primary" disabled={repaySaving}>{repaySaving?'Recording…':'Record repayment'}</button>
+ <button class="primary" disabled={repaySaving}>{repaySaving?'Recording…':paymentBelowSelected?'Record repayment anyway':'Record repayment'}</button>
  </form>
  </dialog>
  <footer><span>firefly <span class="light">/ assist</span></span><span>Built for a smoother way to stay on top of spending.</span></footer>

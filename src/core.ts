@@ -255,6 +255,9 @@ export async function loadInstallments(c:Config,request=api):Promise<Installment
  }
  return deriveInstallments(splits);
 }
+export function selectedInstallmentTotal(plans:Installment[],selected:string[]):number {
+ return plans.filter(p=>selected.includes(p.id)&&p.paid<p.count).reduce((sum,p)=>sum+p.next,0);
+}
 export function createCardRepayment(c:Config,all:Account[],cardId:string,sourceId:string,amount:string,plans:Installment[],selected:string[]):Operation{
  const card=all.find(a=>a.id===cardId),source=all.find(a=>a.id===sourceId);
  if(!card||!['liability','liabilities'].includes(card.attributes.type)||card.attributes.liability_direction==='credit'||!link(card.attributes.notes))throw new Error('Choose a linked credit liability.');
@@ -263,13 +266,13 @@ export function createCardRepayment(c:Config,all:Account[],cardId:string,sourceI
  const units=minorUnits(amount,precision);
  if(units<=0)throw new Error('Enter a positive repayment amount.');
  if(new Set(selected).size!==selected.length)throw new Error('Duplicate installment selection.');
- let minimum=0;
  for(const id of selected){
   const plan=plans.find(p=>p.id===id&&p.cardId===cardId&&p.paid<p.count&&p.currency===card.attributes.currency_code&&p.precision===precision);
   if(!plan)throw new Error('Installment list changed. Refresh and review your statement.');
-  minimum+=plan.next;
  }
- if(units<minimum)throw new Error('Repayment is less than the selected installments.');
+ // The bank's statement amount is authoritative: credits, discounts and bank rounding
+ // can reduce the cash payment below the nominal sum of included installments.
+ // The UI warns about a difference; explicitly selected plans still advance once.
  const id=crypto.randomUUID(),name=card.attributes.name+' statement repayment';
  return {id,instance:c.url,name,amount,legs:[{done:false,payload:{type:'withdrawal',date:new Date().toISOString(),amount,description:name,currency_code:card.attributes.currency_code,source_id:sourceId,destination_id:cardId,external_id:`firefly-assist:${id}:card-repayment`,notes:JSON.stringify({'firefly-assist':{version:1,operation_id:id,component:'card-repayment',installment_ids:selected}})}}]};
 }
