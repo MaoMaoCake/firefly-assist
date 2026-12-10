@@ -346,7 +346,10 @@
  <p>Statement amount: <strong>{repaymentCurrency} {repayAmount}</strong></p>
  <p>Selected installments: <strong>{currency(selectedPaymentTotal/10**repaymentPrecision,repaymentCurrency)}</strong></p>
  <p class="hint">Check that all selected installments appeared on your statement. Continue only if the amount is correct; all selected installments will advance by one payment.</p>
- <div class="queue-heading"><button type="button" onclick={cancelRepaymentWarning}>Go back</button><button type="button" class="primary" onclick={confirmRepaymentWarning}>Continue anyway</button></div>
+ <div class="repayment-warning-actions">
+  <button type="button" onclick={cancelRepaymentWarning}>Go back</button>
+  <button type="button" class="primary" onclick={confirmRepaymentWarning}>Continue anyway</button>
+ </div>
  </dialog>
  <footer><span>firefly <span class="light">/ assist</span></span><span>Built for a smoother way to stay on top of spending.</span></footer>
 </main>
@@ -354,6 +357,8 @@
 <style>
  dialog { width:min(94vw, 32rem); max-height:90vh; overflow:auto; border:1px solid currentColor; border-radius:1.25rem; padding:1.25rem; color:inherit; background:var(--surface, Canvas); }
  dialog::backdrop { background:rgba(0,0,0,.5); }
+ .repayment-warning-actions { display:flex; justify-content:space-between; gap:12px; }
+ .repayment-warning-actions .primary { justify-content:center; width:auto; margin-top:0; padding:11px 16px; }
  .installment-summary { margin-top:1rem; padding-top:.75rem; border-top:1px solid color-mix(in srgb,currentColor 18%,transparent); }
  .installment-item { margin-top:.75rem; padding:.75rem; border:1px solid color-mix(in srgb,currentColor 18%,transparent); border-radius:.75rem; }
  .installment-item progress { width:100%; accent-color:var(--primary,#00a3ce); }
