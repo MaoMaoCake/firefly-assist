@@ -136,3 +136,38 @@ test('reimbursement lost acknowledgement can be reconciled by external ID', asyn
  assert.equal(posts, 0);
  assert.equal(op.legs[0].done, true);
 });
+
+import { deriveInstallments, createCardRepayment, installmentAmounts, minorUnits, loadInstallments } from './core';
+test('installment purchase reserves the full amount and puts schedule on purchase only',()=>{
+ const op=create(c,all,'Phone','100.01','3',3);
+ assert.equal(op.legs[0].payload.amount,'100.01');
+ assert.equal(op.legs[1].payload.amount,'100.01');
+ assert.deepEqual(transactionMetadata(op.legs[0].payload.notes)?.meta.installments,{count:3,precision:2});
+ assert.equal(transactionMetadata(op.legs[1].payload.notes)?.meta.installments,undefined);
+ assert.throws(()=>create(c,all,'Phone','1','',3));
+});
+test('minor-unit rounding preserves principal',()=>{
+ assert.equal(minorUnits('100.01',2),10001);
+ assert.deepEqual(installmentAmounts(10001,3,0),{remaining:10001,next:3333});
+ assert.deepEqual(installmentAmounts(10001,3,2),{remaining:3334,next:3334});
+});
+test('repayment selection advances once, deletion reverses, and completed plans disappear',()=>{
+ const first=create(c,all,'Phone','100','3',2), second=create(c,all,'Laptop','200','3',4);
+ const purchases=[first.legs[0].payload,second.legs[0].payload] as any[];
+ const plans=deriveInstallments(purchases);
+ assert.throws(()=>createCardRepayment(c,all,'3','4','49',plans,[first.id]),/less than/);
+ const repay=createCardRepayment(c,all,'3','4','50',plans,[first.id]);
+ const t=repay.legs[0].payload as any;
+ assert.equal(t.type,'withdrawal');assert.equal(t.source_id,'4');assert.equal(t.destination_id,'3');
+ const next=deriveInstallments([...purchases,t,t]);
+ assert.equal(next.find(p=>p.id===first.id)?.paid,1);
+ assert.equal(next.find(p=>p.id===second.id)?.paid,0);
+ assert.equal(deriveInstallments(purchases)[0].paid,0);
+ const again=createCardRepayment(c,all,'3','4','50',next,[first.id]);
+ assert.deepEqual(deriveInstallments([...purchases,t,again.legs[0].payload as any]).map(p=>p.id),[second.id]);
+});
+test('installment loading reads all withdrawal pages',async()=>{
+ const op=create(c,all,'Phone','100','3',2);
+ const plans=await loadInstallments(c,async(_c,path)=>({data:[{attributes:{transactions:path.endsWith('page=2')?[op.legs[0].payload]:[]}}],meta:{pagination:{total_pages:2}}}));
+ assert.equal(plans.length,1);
+});

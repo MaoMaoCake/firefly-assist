@@ -3,8 +3,13 @@
  import { scheduleQueueSync, QUEUE_UPDATED } from './background-sync';
  import InstallApp from './InstallApp.svelte';
  import { getThemeSettings, updateTheme, type ThemeMode, type ThemeAccent } from './theme';
- import { get, set, queue, save, api, accounts, create, createReimbursement, sync, link, cardAccounts, linkedAccountsNotes, reconcileCards, isReserveAccount, reserveBalance, type CardReport, type Account, type Config, type Operation, untransferred, markTransferred, cachedTransfers, saveTransfersCache, removeCachedTransfer, type ReserveTransfer } from './core';
+ import { get, set, queue, save, api, accounts, create, createReimbursement, sync, link, cardAccounts, linkedAccountsNotes, reconcileCards, isReserveAccount, reserveBalance, type CardReport, type Account, type Config, type Operation, untransferred, markTransferred, cachedTransfers, saveTransfersCache, removeCachedTransfer, type ReserveTransfer, type Installment, loadInstallments, createCardRepayment } from './core';
  let tab = 'cash', name = '', amount = '', card = '', linkingCard = '', reserve = '', selectedReserves: string[] = [], message = '', busy = false, recording = false;
+ let installmentEnabled=false, installmentCount=10;
+ let installments:Installment[]=[], installmentsLoaded=false;
+ let repayCard='', repaySource='', repayAmount='', repaySelected:string[]=[], repaySnapshot:Installment[]=[], repaySaving=false, repayError='';
+ let repayDialog:HTMLDialogElement;
+ $: repaymentPending=operations.some(o=>!o.legs.every(l=>l.done)&&o.legs.some(l=>String(l.payload.external_id).endsWith(':card-repayment')));
  let transfers: ReserveTransfer[] = [], transfersLoaded = false, transfersRefreshing = false, transferCacheTime = 0;
  let appearance = getThemeSettings();
  let reports: CardReport[] = [], reportsLoaded = false, reportsRefreshing = false, reportTransfers: ReserveTransfer[] = [];
@@ -38,7 +43,7 @@
   if(reportsRefreshing) return;
   const stored=await get<Config>('config');
   if(!stored?.token) {message='Connect to Firefly in Settings first.'; return;}
-  reportsRefreshing=true; reportsLoaded=false; message='';
+  reportsRefreshing=true; reportsLoaded=false; installmentsLoaded=false; installments=[]; message='';
   try {
    if(!navigator.onLine) throw new Error('An internet connection is required for current account balances.');
    const fresh=await accounts(stored);
@@ -52,9 +57,34 @@
     reportTransfers=pending;
     await saveTransfersCache(stored,pending);
    } catch {message='Balances refreshed, but pending transfers could not be refreshed. Showing cached transfer status.';}
+   try { installments=await loadInstallments(stored); installmentsLoaded=true; } catch { message+=' Installments could not be refreshed; repayment disabled until refresh.'; }
    reportsLoaded=true;
   } catch(e) {message=e instanceof Error?e.message:String(e);}
   finally {reportsRefreshing=false;}
+ }
+ function openRepay(report:CardReport){
+  repayCard=report.card.id; repaySource=cardLink(report.card); repayAmount=''; repayError='';
+  repaySnapshot=installments.filter(p=>p.cardId===repayCard);
+  repaySelected=repaySnapshot.map(p=>p.id); repayDialog.showModal();
+ }
+ function closeRepay(){if(!repaySaving)repayDialog.close();}
+ function planMoney(p:Installment,value:number){return currency(value/10**p.precision,p.currency);}
+ async function recordRepayment(){
+  if(repaySaving)return;
+  repaySaving=true; repayError='';
+  try {
+   const stored=await get<Config>('config');
+   if(!stored?.token||!navigator.onLine)throw new Error('Connect to Firefly to record a statement payment.');
+   const pending=await queue();
+   if(pending.some(o=>!o.legs.every(l=>l.done)&&o.legs.some(l=>String(l.payload.external_id).endsWith(':card-repayment'))))throw new Error('Sync the pending repayment before recording another.');
+   const fresh=await loadInstallments(stored);
+   const current=fresh.filter(p=>p.cardId===repayCard);
+   if(current.length!==repaySnapshot.length||current.some(p=>!repaySnapshot.some(old=>old.id===p.id&&old.paid===p.paid&&old.next===p.next)))throw new Error('Installments changed. Close, refresh Reports and review again.');
+   const op=createCardRepayment(stored,await accounts(stored),repayCard,repaySource,repayAmount,current,repaySelected);
+   await save(op); operations=await queue(); void scheduleQueueSync(); repayDialog.close();
+   await synchronize(); await loadReports();
+  }catch(e){repayError=e instanceof Error?e.message:String(e);}
+  finally{repaySaving=false;}
  }
  async function run(action: ()=>Promise<void>) {busy=true; message=''; try{await action();}catch(e){message=e instanceof Error ? e.message : String(e);}finally{busy=false;} }
  async function loadTransfers() {
@@ -144,7 +174,7 @@
   await api(stored,`/accounts/${linkingCard}`,'PUT',{notes:linkedAccountsNotes(fresh.data.attributes.notes || '',reserve,selectedReserves)});
   all=await accounts(stored); await set('accounts',all);message='Card savings accounts saved in Firefly.';
  });}
- async function record(){if(recording)return; recording=true; try{const stored=await get<Config>('config'); if(!stored) throw new Error('Configure Firefly first.'); if(tab==='credit'&&!card) throw new Error('Choose a credit card.'); const op=tab==='reimburse' ? createReimbursement(stored,all,name,amount) : create(stored,all,name,amount,tab==='credit'?card:''); await save(op); void scheduleQueueSync(); operations=await queue(); name='';amount='';message='Saved on this device.'; if(navigator.onLine) await synchronize();}catch(e){message=String(e);}finally{recording=false;} }
+ async function record(){if(recording)return; recording=true; try{const stored=await get<Config>('config'); if(!stored) throw new Error('Configure Firefly first.'); if(tab==='credit'&&!card) throw new Error('Choose a credit card.'); const op=tab==='reimburse' ? createReimbursement(stored,all,name,amount) : create(stored,all,name,amount,tab==='credit'?card:'',tab==='credit'&&installmentEnabled?installmentCount:0); await save(op); void scheduleQueueSync(); operations=await queue(); name='';amount='';installmentEnabled=false;installmentCount=10;message='Saved on this device.'; if(navigator.onLine) await synchronize();}catch(e){message=String(e);}finally{recording=false;} }
 </script>
 
 <svelte:head><meta name="description" content="A simple offline companion for Firefly III"/></svelte:head>
@@ -162,6 +192,10 @@
  {#if tab==='credit'}<label>Credit card<select bind:value={card} required><option value="">Choose a linked card</option>{#each liabilities.filter(a=>cardLink(a)) as a}<option value={a.id}>{a.attributes.name}</option>{/each}</select></label>{/if}
  <label>Transaction name<input bind:value={name} placeholder={tab==='reimburse' ? 'e.g. Dinner paid back by Alex' : 'e.g. Groceries'} required maxlength="255"/></label>
  <label>Amount <span class="light">{assets.find(a=>a.id===config.cash)?.attributes.currency_code || ''}</span><input class="amount" bind:value={amount} inputmode="decimal" placeholder="0.00" required/></label>
+ {#if tab==='credit'}
+ <label class="account-option"><input type="checkbox" bind:checked={installmentEnabled}/> Installment purchase (0%)</label>
+ {#if installmentEnabled}<label>Number of installments<input type="number" min="2" max="120" required bind:value={installmentCount}/></label><p class="hint">Full purchase amount is reserved now. Installments advance when you record a card repayment.</p>{/if}
+ {/if}
  <p class="hint">{tab==='cash'?'Paid from your primary cash account.':tab==='reimburse'?'One deposit into your primary cash account. No savings transfer or credit-card adjustment.':'A reserve transfer is recorded in Firefly. Move the money yourself, then mark it transferred in Transfers.'}</p>
  <button class="primary" disabled={busy||recording}>{tab==='reimburse'?'Save reimbursement':'Save purchase'} <span>↗</span></button>
  </form>
@@ -195,6 +229,13 @@
    <p>{account.attributes.name}: {currency(reserveBalance(account),account.attributes.currency_code)}</p>
    {/each}
   </details>
+  <button disabled={busy||reportsRefreshing||!installmentsLoaded||repaymentPending} onclick={()=>openRepay(report)}>Repay</button>
+  {#if installmentsLoaded && installments.some(p=>p.cardId===report.card.id)}
+  <h3>Active installments</h3>
+  {#each installments.filter(p=>p.cardId===report.card.id) as plan (plan.id)}
+  <div class="installment-item"><div class="queue-heading"><strong>{plan.name}</strong><strong>{plan.paid}/{plan.count}</strong></div><progress value={plan.paid} max={plan.count} aria-label={`${plan.name} installments paid`}></progress><p>{plan.count-plan.paid} payments left · Next {planMoney(plan,plan.next)}</p><p>Remaining: {planMoney(plan,plan.remaining)}</p></div>
+  {/each}
+  {/if}
  </article>
  {/each}
  {/if}
@@ -252,5 +293,27 @@
  {#each pending as op}<article><strong>{op.name}</strong><span>{op.amount}</span><p>{op.legs.filter(l=>l.done).length} / {op.legs.length} entries synced</p>{#if op.error}<p class="error">{op.error}</p>{/if}</article>{/each}
  <p class="hint">Pending purchases stay on this device until synced. Keep browser data to retain them.</p></section>
  </div>
+ <dialog bind:this={repayDialog} oncancel={(e)=>{if(repaySaving)e.preventDefault();}}>
+ <form onsubmit={(e)=>{e.preventDefault();void recordRepayment();}}>
+ <div class="queue-heading"><h2>Repay {all.find(a=>a.id===repayCard)?.attributes.name||'credit card'}</h2><button type="button" disabled={repaySaving} onclick={closeRepay}>Close</button></div>
+ <p class="hint">Record after paying the full statement in your bank. Uncheck installments that were not included.</p>
+ <label>Pay from<select bind:value={repaySource} required>{#each assets.filter(a=>a.attributes.currency_code===all.find(c=>c.id===repayCard)?.attributes.currency_code) as a}<option value={a.id}>{a.attributes.name}</option>{/each}</select></label>
+ <label>Statement amount<input inputmode="decimal" bind:value={repayAmount} required placeholder="0.00"/></label>
+ {#if repaySnapshot.length}<fieldset class="account-picker"><legend>Included installments</legend>
+ {#each repaySnapshot as plan (plan.id)}
+ <label class="account-option"><input type="checkbox" bind:group={repaySelected} value={plan.id}/><span>{plan.name} · {planMoney(plan,plan.next)}<br/><span class="hint">{plan.paid}/{plan.count} → {plan.paid+(repaySelected.includes(plan.id)?1:0)}/{plan.count}</span></span></label>
+ {/each}</fieldset>{/if}
+ {#if repayError}<p class="error" role="alert">{repayError}</p>{/if}
+ <button class="primary" disabled={repaySaving}>{repaySaving?'Recording…':'Record repayment'}</button>
+ </form>
+ </dialog>
  <footer><span>firefly <span class="light">/ assist</span></span><span>Built for a smoother way to stay on top of spending.</span></footer>
 </main>
+
+<style>
+ dialog { width:min(94vw, 32rem); max-height:90vh; overflow:auto; border:1px solid currentColor; border-radius:1.25rem; padding:1.25rem; color:inherit; background:var(--surface, Canvas); }
+ dialog::backdrop { background:rgba(0,0,0,.5); }
+ .installment-item { margin-top:.75rem; padding:.75rem; border:1px solid color-mix(in srgb,currentColor 18%,transparent); border-radius:.75rem; }
+ .installment-item progress { width:100%; accent-color:var(--primary,#00a3ce); }
+ .account-option input[type="checkbox"] { width:auto; flex-shrink:0; }
+</style>
