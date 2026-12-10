@@ -230,12 +230,21 @@
    {/each}
   </details>
   <button disabled={busy||reportsRefreshing||!installmentsLoaded||repaymentPending} onclick={()=>openRepay(report)}>Repay</button>
-  {#if installmentsLoaded && installments.some(p=>p.cardId===report.card.id)}
+  <section class="installment-summary" aria-label={report.card.attributes.name+' installment summary'}>
   <h3>Active installments</h3>
-  {#each installments.filter(p=>p.cardId===report.card.id) as plan (plan.id)}
+  {#if !installmentsLoaded}
+  <p class="error">Installment history unavailable. Refresh Reports to try again.</p>
+  {:else}
+  {@const plans=installments.filter(p=>p.cardId===report.card.id)}
+  <p>{plans.length} active · Next payment total: <strong>{currency(plans.reduce((sum,p)=>sum+p.next/10**p.precision,0),report.card.attributes.currency_code)}</strong></p>
+  <p>Remaining installment balance: <strong>{currency(plans.reduce((sum,p)=>sum+p.remaining/10**p.precision,0),report.card.attributes.currency_code)}</strong></p>
+  {#each plans as plan (plan.id)}
   <div class="installment-item"><div class="queue-heading"><strong>{plan.name}</strong><strong>{plan.paid}/{plan.count}</strong></div><progress value={plan.paid} max={plan.count} aria-label={`${plan.name} installments paid`}></progress><p>{plan.count-plan.paid} payments left · Next {planMoney(plan,plan.next)}</p><p>Remaining: {planMoney(plan,plan.remaining)}</p></div>
+  {:else}
+  <p class="hint">No active installments. Record a new installment purchase in Credit to start tracking.</p>
   {/each}
   {/if}
+  </section>
  </article>
  {/each}
  {/if}
@@ -313,6 +322,7 @@
 <style>
  dialog { width:min(94vw, 32rem); max-height:90vh; overflow:auto; border:1px solid currentColor; border-radius:1.25rem; padding:1.25rem; color:inherit; background:var(--surface, Canvas); }
  dialog::backdrop { background:rgba(0,0,0,.5); }
+ .installment-summary { margin-top:1rem; padding-top:.75rem; border-top:1px solid color-mix(in srgb,currentColor 18%,transparent); }
  .installment-item { margin-top:.75rem; padding:.75rem; border:1px solid color-mix(in srgb,currentColor 18%,transparent); border-radius:.75rem; }
  .installment-item progress { width:100%; accent-color:var(--primary,#00a3ce); }
  .account-option input[type="checkbox"] { width:auto; flex-shrink:0; }
