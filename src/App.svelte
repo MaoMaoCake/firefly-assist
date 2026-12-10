@@ -8,7 +8,15 @@
  let installmentEnabled=false, installmentCount=10;
  let installments:Installment[]=[], installmentsLoaded=false;
  let repayCard='', repaySource='', repayAmount='', repaySelected:string[]=[], repaySnapshot:Installment[]=[], repaySaving=false, repayError='';
- let repayDialog:HTMLDialogElement;
+ let repayDialog:HTMLDialogElement, repaymentWarningDialog:HTMLDialogElement;
+ let warningSnapshot='';
+ function repaymentSignature(){return JSON.stringify([repayCard,repaySource,repayAmount,[...repaySelected].sort(),selectedPaymentTotal]);}
+ function cancelRepaymentWarning(){warningSnapshot='';repaymentWarningDialog.close();}
+ function confirmRepaymentWarning(){
+  const approved=warningSnapshot===repaymentSignature();
+  cancelRepaymentWarning();
+  if(approved)void recordRepayment(true);
+ }
  $: repaymentCurrency=all.find(a=>a.id===repayCard)?.attributes.currency_code??'';
  $: repaymentPrecision=all.find(a=>a.id===repayCard)?.attributes.currency_decimal_places??2;
  $: selectedPaymentTotal=selectedInstallmentTotal(repaySnapshot,repaySelected);
@@ -76,9 +84,15 @@
  }
  function closeRepay(){if(!repaySaving)repayDialog.close();}
  function planMoney(p:Installment,value:number){return currency(value/10**p.precision,p.currency);}
- async function recordRepayment(){
+ async function recordRepayment(allowBelowSelected=false){
   if(repaySaving)return;
-  repaySaving=true; repayError='';
+  repayError='';
+  if(paymentBelowSelected&&!allowBelowSelected){
+   warningSnapshot=repaymentSignature();
+   repaymentWarningDialog.showModal();
+   return;
+  }
+  repaySaving=true;
   try {
    const stored=await get<Config>('config');
    if(!stored?.token||!navigator.onLine)throw new Error('Connect to Firefly to record a statement payment.');
@@ -87,7 +101,7 @@
    const fresh=await loadInstallments(stored);
    const current=fresh.filter(p=>p.cardId===repayCard);
    if(current.length!==repaySnapshot.length||current.some(p=>!repaySnapshot.some(old=>old.id===p.id&&old.paid===p.paid&&old.next===p.next)))throw new Error('Installments changed. Close, refresh Reports and review again.');
-   const op=createCardRepayment(stored,await accounts(stored),repayCard,repaySource,repayAmount,current,repaySelected);
+   const op=createCardRepayment(stored,await accounts(stored),repayCard,repaySource,repayAmount,current,repaySelected,allowBelowSelected);
    await save(op); operations=await queue(); void scheduleQueueSync(); repayDialog.close();
    await synchronize(); await loadReports();
   }catch(e){repayError=e instanceof Error?e.message:String(e);}
@@ -323,8 +337,16 @@
  {#if paymentBelowSelected}<p class="hint" role="status">Your statement amount is lower than the selected monthly installments. Uncheck any items not billed, or record the actual amount if your bank statement includes credits or rounding differences.</p>{/if}
  {/if}
  {#if repayError}<p class="error" role="alert">{repayError}</p>{/if}
- <button class="primary" disabled={repaySaving}>{repaySaving?'Recording…':paymentBelowSelected?'Record repayment anyway':'Record repayment'}</button>
+ <button class="primary" disabled={repaySaving}>{repaySaving?'Recording…':'Record repayment'}</button>
  </form>
+ </dialog>
+ <dialog bind:this={repaymentWarningDialog} aria-labelledby="repayment-warning-title" oncancel={()=>{warningSnapshot='';}}>
+ <h2 id="repayment-warning-title">Repayment amount mismatch</h2>
+ <p class="error" role="alert">Repayment is less than the selected monthly installments.</p>
+ <p>Statement amount: <strong>{repaymentCurrency} {repayAmount}</strong></p>
+ <p>Selected installments: <strong>{currency(selectedPaymentTotal/10**repaymentPrecision,repaymentCurrency)}</strong></p>
+ <p class="hint">Check that all selected installments appeared on your statement. Continue only if the amount is correct; all selected installments will advance by one payment.</p>
+ <div class="queue-heading"><button type="button" onclick={cancelRepaymentWarning}>Go back</button><button type="button" class="primary" onclick={confirmRepaymentWarning}>Continue anyway</button></div>
  </dialog>
  <footer><span>firefly <span class="light">/ assist</span></span><span>Built for a smoother way to stay on top of spending.</span></footer>
 </main>

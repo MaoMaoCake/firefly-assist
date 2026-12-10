@@ -197,8 +197,18 @@ test('10-month purchases repay one tenth of principal and respect the actual sta
  assert.equal(next.find(p=>p.id===op.id)?.paid,1);
  assert.equal(next.find(p=>p.id===op.id)?.remaining,2700000);
  assert.equal(next.find(p=>p.id===second.id)?.paid,0);
- const credited=createCardRepayment(c,all,'3','4','2999.99',plans,[op.id]);
+ assert.throws(()=>createCardRepayment(c,all,'3','4','2999.99',plans,[op.id]),/less than/);
+ const credited=createCardRepayment(c,all,'3','4','2999.99',plans,[op.id],true);
  assert.equal(credited.legs[0].payload.amount,'2999.99');
  assert.throws(()=>createCardRepayment(c,all,'3','4','0',plans,[op.id]));
  assert.throws(()=>createCardRepayment(c,all,'3','4','3000',plans,['unknown']));
+});
+
+test('repayment override is explicit and does not bypass other validation',()=>{
+ const op=create(c,all,'Phone','30000','3',10);
+ const plans=deriveInstallments([op.legs[0].payload as any]);
+ assert.throws(()=>createCardRepayment(c,all,'3','4','2999',plans,[op.id],false),/less than/);
+ assert.equal(createCardRepayment(c,all,'3','4','2999',plans,[op.id],true).legs[0].payload.amount,'2999');
+ assert.throws(()=>createCardRepayment(c,all,'3','4','0',plans,[op.id],true),/positive/);
+ assert.throws(()=>createCardRepayment(c,all,'3','4','2999',plans,['unknown'],true),/changed/);
 });
