@@ -171,3 +171,15 @@ test('installment loading reads all withdrawal pages',async()=>{
  const plans=await loadInstallments(c,async(_c,path)=>({data:[{attributes:{transactions:path.endsWith('page=2')?[op.legs[0].payload]:[]}}],meta:{pagination:{total_pages:2}}}));
  assert.equal(plans.length,1);
 });
+
+test('installments accept Firefly API padded decimal strings without losing precision',()=>{
+ const op=create(c,all,'Phone','100.01','3',3);
+ const purchase={...op.legs[0].payload,amount:'100.010000000000',source_id:'3',destination_id:'2',currency_decimal_places:2,transaction_journal_id:'123'} as any;
+ const plans=deriveInstallments([purchase]);
+ assert.equal(plans.length,1);
+ assert.equal(plans[0].total,10001);
+ assert.equal(plans[0].next,3333);
+ assert.equal(plans[0].paid,0);
+ assert.equal(deriveInstallments([{...purchase,amount:'100.000000000000'}])[0].total,10000);
+ assert.equal(deriveInstallments([{...purchase,amount:'100.011000000000'}]).length,0);
+});

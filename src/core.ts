@@ -222,7 +222,10 @@ export function deriveInstallments(transactions:LedgerSplit[]):Installment[] {
   const {count,precision}=m.installments;
   if(!Number.isInteger(count)||count<2||count>120)continue;
   try {
-   const total=minorUnits(t.amount,precision);
+   // Firefly may serialize decimal amounts to its storage precision (e.g. 100.010000000000).
+   // Trim only insignificant fractional zeros; never round away actual fractional value.
+   const amount=t.amount.includes('.')?t.amount.replace(/0+$/,'').replace(/\.$/,''):t.amount;
+   const total=minorUnits(amount,precision);
    if(total<count)continue;
    plans.set(m.operation_id,{id:m.operation_id,cardId:String(t.source_id),name:t.description,currency:t.currency_code,precision,total,count,paid:0,...installmentAmounts(total,count,0)});
   }catch{/* Ignore malformed or unsupported metadata. */}
