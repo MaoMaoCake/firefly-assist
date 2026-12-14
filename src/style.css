@@ -224,3 +224,13 @@ footer { display:flex; justify-content:space-between; gap:15px; padding:26px 0 3
 @media (prefers-reduced-motion:reduce) {
  .account-option,.account-option-check { transition:none; }
 }
+
+/* Compact account summary replaces promotional hero. */
+.balance-summary { margin:18px 0; padding:14px 18px; border:1px solid var(--md-outline-variant); border-radius:20px; background:var(--md-surface-container-low); }
+.balance-summary-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.balance-summary-heading h2 { font-size:16px; margin:0; letter-spacing:0; }
+.balance-summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr)); gap:12px; }
+.balance-summary-item { min-width:0; padding:10px 12px; border-radius:12px; background:var(--md-surface-container); overflow-wrap:anywhere; }
+.balance-summary-item p { margin:0; font-size:12px; color:var(--md-on-surface-variant); }
+.balance-summary-item strong { display:block; margin:4px 0; font-size:clamp(17px,3vw,25px); font-variant-numeric:tabular-nums; }
+.balance-summary > .hint { margin:6px 0 0; }
