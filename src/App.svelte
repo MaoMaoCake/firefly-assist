@@ -27,6 +27,17 @@
  $: repaymentPending=operations.some(o=>!o.legs.every(l=>l.done)&&o.legs.some(l=>String(l.payload.external_id).endsWith(':card-repayment')));
  let transfers: ReserveTransfer[] = [], transfersLoaded = false, transfersRefreshing = false, transferCacheTime = 0;
  let appearance = getThemeSettings();
+ let reportConfig: Config | undefined;
+ let balanceRefreshing=false, balanceStatus='';
+ async function refreshBalances() {
+  if(balanceRefreshing) return;
+  const stored=await get<Config>('config');
+  reportConfig=stored;
+  if(!stored?.token) return;
+  if(!navigator.onLine){balanceStatus='Offline · saved balances';return;}
+  balanceRefreshing=true;
+  try {const fresh=await accounts(stored); if((await get<Config>('config'))?.url!==stored.url)return; all=fresh; await set('accounts',fresh); balanceStatus='';} catch {balanceStatus='Refresh failed · saved balances';} finally {balanceRefreshing=false;}
+ }
  let reports: CardReport[] = [], reportsLoaded = false, reportsRefreshing = false, reportTransfers: ReserveTransfer[] = [];
  const accents: { id: ThemeAccent; label: string }[] = [
   { id: 'cyan', label: 'Cyan · brand' }, { id: 'forest', label: 'Forest' }, { id: 'purple', label: 'Purple' },
@@ -63,6 +74,7 @@
    if(!navigator.onLine) throw new Error('An internet connection is required for current account balances.');
    const fresh=await accounts(stored);
    all=fresh; await set('accounts',fresh);
+   balanceStatus=''; reportConfig=stored;
    reports=reconcileCards(fresh);
    // Pending physical transfers are separate from the balance comparison.
    const cached=await cachedTransfers(stored);
@@ -142,7 +154,7 @@
   });
  }
  function selectTab(id: string) {tab=id;message=''; if(id==='transfers') void loadTransfers(); if(id==='reports') void loadReports();}
- async function synchronize() { await run(async()=>{ const stored = await get<Config>('config'); if(!stored?.token) throw new Error('Save your connection in Settings first.'); await sync(stored); operations=await queue(); if(operations.some(o=>!o.legs.every(l=>l.done))) void scheduleQueueSync(); message=operations.some(o=>!o.legs.every(l=>l.done)) ? 'Some purchases need attention. See the queue below.' : 'All purchases synced.'; }); }
+ async function synchronize() { await run(async()=>{ const stored = await get<Config>('config'); if(!stored?.token) throw new Error('Save your connection in Settings first.'); await sync(stored); await refreshBalances(); operations=await queue(); if(operations.some(o=>!o.legs.every(l=>l.done))) void scheduleQueueSync(); message=operations.some(o=>!o.legs.every(l=>l.done)) ? 'Some purchases need attention. See the queue below.' : 'All purchases synced.'; }); }
  let reconnecting = false;
  async function retryPending() {
   if(reconnecting || busy || recording) return;
@@ -156,7 +168,7 @@
   finally { reconnecting=false; }
  }
  onMount(()=>{
-  const online=()=>{void retryPending();};
+  const online=()=>{void retryPending();void refreshBalances();};
   const visible=()=>{if(document.visibilityState==='visible') void retryPending();};
   const updated=(event: MessageEvent)=>{if(event.data?.type===QUEUE_UPDATED) void queue().then(items=>{operations=items;}).catch(()=>{});};
   window.addEventListener('online',online);
@@ -165,6 +177,7 @@
   void run(async()=>{
    config=await get<Config>('config') || config;
    all=await get<Account[]>('accounts') || [];
+   reportConfig={...config}; balanceStatus='Saved balances';
    operations=await queue();
    if(config.token){
     if(operations.some(o=>!o.legs.every(l=>l.done))) {
@@ -172,6 +185,7 @@
      if(navigator.onLine) await sync(config);
     }
     operations=await queue();
+     await refreshBalances();
    }else tab='settings';
   });
   return ()=>{
@@ -180,8 +194,8 @@
    navigator.serviceWorker?.removeEventListener('message',updated);
   };
  });
- async function connect(){await run(async()=>{const url=new URL(config.url); if(url.protocol!=='https:' && !['localhost','127.0.0.1'].includes(url.hostname)) throw new Error('Use an HTTPS Firefly URL.'); if(url.username || url.password || url.search || url.hash) throw new Error('Use a plain Firefly base URL.'); const next={...config,url:url.href.replace(/\/$/, '')}; const old=await get<Config>('config'); if(old?.url && old.url!==next.url && (await queue()).some(o=>!o.legs.every(l=>l.done))) throw new Error('Sync pending purchases before changing instances.'); const fetched=await accounts(next); if(old?.url!==next.url){next.cash='';} await set('config',next); await set('accounts',fetched); config=next;all=fetched;message='Connected. Accounts refreshed.';});}
- async function preferences(){await run(async()=>{const stored=await get<Config>('config'); if(!stored || stored.url!==config.url || stored.token!==config.token) throw new Error('Connect before saving account preferences.'); if(!assets.some(a=>a.id===config.cash)) throw new Error('Choose a primary cash account.'); await set('config',{...config}); message='Preferences saved on this device.';});}
+ async function connect(){await run(async()=>{const url=new URL(config.url); if(url.protocol!=='https:' && !['localhost','127.0.0.1'].includes(url.hostname)) throw new Error('Use an HTTPS Firefly URL.'); if(url.username || url.password || url.search || url.hash) throw new Error('Use a plain Firefly base URL.'); const next={...config,url:url.href.replace(/\/$/, '')}; const old=await get<Config>('config'); if(old?.url && old.url!==next.url && (await queue()).some(o=>!o.legs.every(l=>l.done))) throw new Error('Sync pending purchases before changing instances.'); const fetched=await accounts(next); if(old?.url!==next.url){next.cash='';next.reportCard='';} await set('config',next); await set('accounts',fetched); config=next;reportConfig={...next};all=fetched;balanceStatus='';message='Connected. Accounts refreshed.';});}
+ async function preferences(){await run(async()=>{const stored=await get<Config>('config'); if(!stored || stored.url!==config.url || stored.token!==config.token) throw new Error('Connect before saving account preferences.'); if(!assets.some(a=>a.id===config.cash)) throw new Error('Choose a primary cash account.'); if(config.reportCard && !liabilities.some(a=>a.id===config.reportCard)) throw new Error('Choose a valid report credit card.'); await set('config',{...config}); reportConfig={...config}; message='Preferences saved on this device.';});}
  async function saveLink(){await run(async()=>{
   const stored=await get<Config>('config'); if(!stored) throw new Error('Connect first.');
   const selected=liabilities.find(a=>a.id===linkingCard);
@@ -202,7 +216,24 @@
 <main>
  <a class="skip-link" href="#workspace">Skip to workspace</a>
  <header><a class="brand" href="/"><span class="brand-mark" aria-hidden="true">f</span><span>firefly<span class="light"> / assist</span></span></a><span class="badge"><span class="status-dot" aria-hidden="true"></span>Offline-ready workspace</span></header>
- <section class="intro"><div class="intro-copy"><p class="eyebrow">YOUR MONEY, IN SYNC</p><h1>Every purchase, <span class="headline-accent">under control.</span></h1><p>Capture spending in seconds, keep card repayments organized, and sync with Firefly whenever you reconnect.</p></div><div class="intro-decoration" aria-hidden="true"><span class="decor-orbit"></span><span class="decor-dot"></span></div></section>
+ <section class="balance-summary" aria-label="Account balances">
+ <div class="balance-summary-heading"><h2>Account balances</h2><button type="button" disabled={balanceRefreshing||busy||!reportConfig?.token} onclick={refreshBalances}>{balanceRefreshing?'Refreshing…':'Refresh'}</button></div>
+ {#if reportConfig?.cash}
+ <div class="balance-summary-grid">
+ {#each [{id:reportConfig.cash,label:'Primary cash account',credit:false},{id:reportConfig.reportCard,label:'Credit card outstanding',credit:true}] as item}
+ {#if item.id}
+ {@const account = all.find(a=>a.id===item.id)}
+ <div class="balance-summary-item">
+ <p class="hint">{item.label}</p>
+ <strong>{account?.attributes.current_balance != null && account.attributes.current_balance.trim() !== '' && Number.isFinite(Number(account.attributes.current_balance)) ? currency(item.credit ? Math.abs(Number(account.attributes.current_balance)) : Number(account.attributes.current_balance),account.attributes.currency_code) : 'Unavailable'}</strong>
+ <p>{account?.attributes.name || 'Account unavailable'}</p>
+ </div>
+ {/if}
+ {/each}
+ </div>
+ {:else}<p class="hint">Choose a primary cash account in Settings.</p>{/if}
+ {#if balanceStatus}<p class="hint" role="status">{balanceStatus}</p>{/if}
+ </section>
  <div class="workspace" id="workspace">
  <nav aria-label="Main tabs"><span class="nav-label">WORKSPACE</span>{#each [['cash','Cash'],['credit','Credit'],['reimburse','Reimburse'],['transfers','Transfers'],['reports','Reports'],['settings','Settings']] as [id,label]}<button class:active={tab===id} aria-current={tab===id ? "page" : undefined} disabled={busy||recording} onclick={()=>selectTab(id)}>{label}</button>{/each}</nav>
  <section class="panel" aria-label="Transaction workspace">
@@ -296,6 +327,8 @@
  </section>
  <hr/><h3>Primary cash account</h3>
  <label>Primary cash account<select bind:value={config.cash}><option value="">Choose an asset account</option>{#each assets as a}<option value={a.id}>{a.attributes.name}</option>{/each}</select></label>
+ <label>Credit card balance in summary<select bind:value={config.reportCard}><option value="">None</option>{#each liabilities as a}<option value={a.id}>{a.attributes.name}</option>{/each}</select></label>
+ <p class="hint">Show this card's outstanding balance alongside your primary cash balance at the top of the app.</p>
  <button disabled={busy} onclick={preferences}>Save preferences</button>
  <hr/><h3>Credit card savings</h3><p class="hint">Link savings assets and liabilities marked “I am owed this amount” for reconciliation. Keep a savings asset as primary for automatic purchase reserve transfers.</p>
  {#each liabilities.filter(a=>cardLink(a)) as a}<p class="mapping">{a.attributes.name} → {cardAccounts(a.attributes.notes).ids.map(id=>reserveOptions.find(b=>b.id===id)?.attributes.name || 'Missing account').join(', ')} (primary: {assets.find(b=>b.id===cardLink(a))?.attributes.name || 'Missing account'})</p>{/each}

@@ -1,6 +1,6 @@
 import { openDB } from 'idb';
 export type Account = { id: string; attributes: { name: string; type: string; currency_code: string; currency_decimal_places?: number; current_balance?: string; liability_direction?: string | null; notes?: string | null; active: boolean } };
-export type Config = { url: string; token: string; cash: string };
+export type Config = { url: string; token: string; cash: string; reportCard?: string };
 export type Leg = { payload: Record<string, unknown>; done: boolean; uncertain?: boolean };
 export type Operation = { id: string; instance: string; name: string; amount: string; legs: Leg[]; error?: string };
 const marker = /\[firefly-assist\]\s*([\s\S]*?)\s*\[\/firefly-assist\]/;
